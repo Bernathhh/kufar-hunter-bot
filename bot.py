@@ -1951,7 +1951,7 @@ def _run_batch_ad_output(
             q_meta = q.get("meta") or {}
             min_budget, max_budget = parse_price_range(params.get("prc"))
             api_params = dict(params)
-            api_params["size"] = "50"
+            api_params["size"] = "200"
 
             try:
                 ads = fetch_ads(api_params)
@@ -1968,12 +1968,14 @@ def _run_batch_ad_output(
             )
             q_median = q_market.get("median") or calculate_market_stats(ads)
             shown_for_query = 0
+            per_query_cap = 30 if len(queries) == 1 else 10
+            total_cap = 30 if len(queries) == 1 else 25
 
             for ad in ads:
                 if chat_id in STOP_OUTPUT_REQUESTED:
                     stopped_early = True
                     break
-                if shown_for_query >= 3 or total_shown >= 5:
+                if shown_for_query >= per_query_cap or total_shown >= total_cap:
                     break
                 ad_id = ad["ad_id"]
                 if ad_id in seen_in_run:
@@ -1987,7 +1989,12 @@ def _run_batch_ad_output(
                     ad["_matched_plus"] = matched_plus
 
                 seen_in_run.add(ad_id)
-                mark_ad_seen(qid, ad_id, price_byn=ad.get("price_byn"), price_usd=ad.get("price_usd"))
+                mark_ad_seen(
+                    qid, ad_id,
+                    price_byn=ad.get("price_byn"),
+                    price_usd=ad.get("price_usd"),
+                    list_time=ad.get("list_time")
+                )
                 try:
                     if send_ad_notification(tg, chat_id, ad, q_name, market_median=q_median, query_meta=q_meta, fast_mode=False):
                         total_shown += 1
