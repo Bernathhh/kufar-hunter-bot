@@ -36,26 +36,31 @@ def init_db(db_path: Optional[str] = None):
             )
         """)
         
-        # Seen ads table with price tracking
+        # Seen ads table with price and list_time tracking
         cursor.execute("""
             CREATE TABLE IF NOT EXISTS seen_ads (
                 ad_id INTEGER NOT NULL,
                 query_id INTEGER NOT NULL,
                 last_price_byn REAL,
                 last_price_usd REAL,
+                last_list_time TEXT,
                 seen_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                 PRIMARY KEY (ad_id, query_id),
                 FOREIGN KEY (query_id) REFERENCES queries(id) ON DELETE CASCADE
             )
         """)
 
-        # Migration: add price columns if table existed without them
+        # Migration: add price & list_time columns if table existed without them
         try:
             cursor.execute("ALTER TABLE seen_ads ADD COLUMN last_price_byn REAL")
         except Exception:
             pass
         try:
             cursor.execute("ALTER TABLE seen_ads ADD COLUMN last_price_usd REAL")
+        except Exception:
+            pass
+        try:
+            cursor.execute("ALTER TABLE seen_ads ADD COLUMN last_list_time TEXT")
         except Exception:
             pass
 
@@ -378,21 +383,30 @@ def is_ad_seen(query_id: int, ad_id: int, db_path: Optional[str] = None) -> bool
         return cursor.fetchone() is not None
 
 
+def get_ad_seen_state(query_id: int, ad_id: int, db_path: Optional[str] = None) -> Tuple[bool, Optional[float], Optional[float], Optional[str]]:
+    """
+    Returns (is_seen, last_price_byn, last_price_usd, last_list_time).
+    If not seen before, returns (False, None, None, None).
+    """
+    with get_connection(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute(
+            "SELECT last_price_byn, last_price_usd, last_list_time FROM seen_ads WHERE query_id = ? AND ad_id = ?",
+            (query_id, ad_id)
+        )
+        row = cursor.fetchone()
+        if row is None:
+            return False, None, None, None
+        return True, row["last_price_byn"], row["last_price_usd"], row["last_list_time"]
+
+
 def get_ad_seen_price(query_id: int, ad_id: int, db_path: Optional[str] = None) -> Tuple[bool, Optional[float], Optional[float]]:
     """
     Returns (is_seen, last_price_byn, last_price_usd).
     If not seen before, returns (False, None, None).
     """
-    with get_connection(db_path) as conn:
-        cursor = conn.cursor()
-        cursor.execute(
-            "SELECT last_price_byn, last_price_usd FROM seen_ads WHERE query_id = ? AND ad_id = ?",
-            (query_id, ad_id)
-        )
-        row = cursor.fetchone()
-        if row is None:
-            return False, None, None
-        return True, row["last_price_byn"], row["last_price_usd"]
+    is_seen, p_byn, p_usd, _ = get_ad_seen_state(query_id, ad_id, db_path=db_path)
+    return is_seen, p_byn, p_usd
 
 
 def mark_ad_seen(
@@ -400,19 +414,22 @@ def mark_ad_seen(
     ad_id: int,
     price_byn: Optional[float] = None,
     price_usd: Optional[float] = None,
+    list_time: Optional[str] = None,
     db_path: Optional[str] = None
 ):
-    """Marks an ad as seen and records its price."""
+    """Marks an ad as seen and records its price and list_time."""
+    clean_lt = str(list_time or "").strip() or None
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
         cursor.execute("""
-            INSERT INTO seen_ads (ad_id, query_id, last_price_byn, last_price_usd, seen_at)
-            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO seen_ads (ad_id, query_id, last_price_byn, last_price_usd, last_list_time, seen_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(ad_id, query_id) DO UPDATE SET
                 last_price_byn = excluded.last_price_byn,
                 last_price_usd = excluded.last_price_usd,
+                last_list_time = COALESCE(excluded.last_list_time, seen_ads.last_list_time),
                 seen_at = CURRENT_TIMESTAMP
-        """, (ad_id, query_id, price_byn, price_usd))
+        """, (ad_id, query_id, price_byn, price_usd, clean_lt))
         conn.commit()
 
 
@@ -432,21 +449,28 @@ def mark_ads_seen_batch(
     ads: List[Dict[str, Any]],
     db_path: Optional[str] = None
 ):
-    """Batch marks ads as seen with their current prices."""
+    """Batch marks ads as seen with their current prices and list_time."""
     if not ads:
         return
     with get_connection(db_path) as conn:
         cursor = conn.cursor()
         records = [
-            (a["ad_id"], query_id, a.get("price_byn"), a.get("price_usd"))
+            (
+                a["ad_id"],
+                query_id,
+                a.get("price_byn"),
+                a.get("price_usd"),
+                (str(a.get("list_time") or "").strip() or None),
+            )
             for a in ads
         ]
         cursor.executemany("""
-            INSERT INTO seen_ads (ad_id, query_id, last_price_byn, last_price_usd, seen_at)
-            VALUES (?, ?, ?, ?, CURRENT_TIMESTAMP)
+            INSERT INTO seen_ads (ad_id, query_id, last_price_byn, last_price_usd, last_list_time, seen_at)
+            VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)
             ON CONFLICT(ad_id, query_id) DO UPDATE SET
                 last_price_byn = excluded.last_price_byn,
                 last_price_usd = excluded.last_price_usd,
+                last_list_time = COALESCE(excluded.last_list_time, seen_ads.last_list_time),
                 seen_at = CURRENT_TIMESTAMP
         """, records)
         conn.commit()

@@ -34,6 +34,7 @@ from database import (
     delete_query,
     is_ad_seen,
     get_ad_seen_price,
+    get_ad_seen_state,
     mark_ad_seen,
     mark_ads_seen,
     mark_ads_seen_batch,
@@ -720,6 +721,10 @@ def format_ad_caption(
                 + f"  ·  <s>{old_price_byn:,.2f} BYN</s> (+{pct}%)"
             )
             note_line = "<i>Продавец поднял цену.</i>"
+    elif update_type == "repost":
+        header_text = "♻️ <b>ПОДНЯТО / ПЕРЕПОСТ ОБЪЯВЛЕНИЯ</b>\n────────────────────"
+        price_line = price_str
+        note_line = "<i>Продавец поднял, переактивировал или обновил объявление.</i>"
     else:
         header_text = f"{timing['header']}\n────────────────────"
         price_line = price_str
@@ -882,6 +887,10 @@ def _build_single_screen_action_text(
         contact_line = f"<b>Продавец:</b> {seller_disp} · только чат Kufar"
 
     prefix = "🔥 <b>ПРИОРИТЕТ</b> · " if is_hot else ""
+    if update_type == "repost":
+        prefix = f"{prefix}♻️ <b>ПОДНЯТО</b> · "
+    elif update_type == "price_change" and old_price_byn is not None and new_price_byn is not None and old_price_byn > new_price_byn:
+        prefix = f"{prefix}📉 <b>ЦЕНА СНИЖЕНА</b> · "
     photo_badge = f" · <i>{photo_count} фото</i>" if photo_count else ""
     quote_msg = html.escape(personalized_msg[:180])
     return (
@@ -1210,8 +1219,67 @@ def send_ad_notification(
     return False
 
 
+def _is_newer_list_time(prev_iso: Optional[str], curr_iso: Optional[str], min_delta_sec: int = 60) -> bool:
+    """Returns True if curr_iso represents a strictly newer ad timestamp (bump/repost) than prev_iso."""
+    if not prev_iso or not curr_iso or prev_iso == curr_iso:
+        return False
+    try:
+        p_clean = prev_iso[:-1] + "+00:00" if prev_iso.endswith("Z") else prev_iso
+        c_clean = curr_iso[:-1] + "+00:00" if curr_iso.endswith("Z") else curr_iso
+        p_dt = datetime.fromisoformat(p_clean)
+        c_dt = datetime.fromisoformat(c_clean)
+        return (c_dt - p_dt).total_seconds() >= min_delta_sec
+    except Exception:
+        return False
+
+
+def _fetch_ads_for_monitoring(
+    params: Dict[str, Any],
+    min_budget: Optional[float],
+    max_budget: Optional[float]
+) -> List[Dict[str, Any]]:
+    """
+    Fetches BOTH budget-bounded ads (up to 200 items, so old 46+ day ads that drop into budget
+    are never crowded out by higher-priced listings) AND unbounded top-100 ads (to track price
+    changes above the ceiling), merging them cleanly by ad_id.
+    """
+    if max_budget is not None:
+        bounded_params = dict(params)
+        bounded_params["size"] = "200"
+
+        unbounded_params = dict(params)
+        unbounded_params["size"] = "100"
+        if min_budget is not None:
+            unbounded_params["prc"] = f"r:{int(min_budget * 100)},999999999"
+        else:
+            unbounded_params.pop("prc", None)
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_bounded = pool.submit(fetch_ads, bounded_params)
+            f_unbounded = pool.submit(fetch_ads, unbounded_params)
+            bounded_ads = f_bounded.result()
+            unbounded_ads = f_unbounded.result()
+
+        merged: Dict[int, Dict[str, Any]] = {}
+        for ad in bounded_ads:
+            merged[ad["ad_id"]] = ad
+        for ad in unbounded_ads:
+            merged.setdefault(ad["ad_id"], ad)
+        combined = list(merged.values())
+        combined.sort(key=lambda a: str(a.get("list_time") or ""), reverse=True)
+        return combined
+
+    api_params = dict(params)
+    api_params["size"] = "150"
+    if min_budget is not None:
+        api_params["prc"] = f"r:{int(min_budget * 100)},999999999"
+    else:
+        api_params.pop("prc", None)
+    return fetch_ads(api_params)
+
+
 def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallback: Optional[int] = None) -> int:
-    """Checks Kufar for a specific query and sends notifications for new listings and price changes."""
+    """Checks Kufar for a specific query and sends notifications for new listings, price changes, and reposts."""
     global NEW_ADS_FOUND
     qid = query["id"]
     chat_id = query.get("chat_id") or chat_id_fallback
@@ -1227,19 +1295,9 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
     # 1. Parse user's desired budget range
     min_budget, max_budget = parse_price_range(params.get("prc"))
 
-    # 2. Build search params for Kufar API without upper price ceiling,
-    # so we can detect price raises above user filter (e.g. 2100 -> 2500 BYN)
-    # as well as price drops from above into the filter!
-    api_params = dict(params)
-    api_params["size"] = "50"  # Check top 50 items to never miss quick edits or price changes
-    if min_budget is not None:
-        # Keep min price on Kufar API to filter out tiny irrelevant accessories/cables
-        api_params["prc"] = f"r:{int(min_budget * 100)},999999999"
-    else:
-        api_params.pop("prc", None)
-
+    # 2. Fetch merged bounded (up to 200) + unbounded (top 100) listings
     try:
-        ads = fetch_ads(api_params)
+        ads = _fetch_ads_for_monitoring(params, min_budget, max_budget)
     except Exception as e:
         logger.error(f"Error fetching ads for query '{name}': {e}")
         record_api_event("error", f"Ошибка Kufar для '{name}': {e}")
@@ -1250,7 +1308,7 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
 
     seen_count = get_query_seen_count(qid)
 
-    # First run: seed database to avoid spamming historical ads
+    # First run: seed database to avoid spamming historical ads (storing price & list_time)
     if seen_count == 0:
         logger.info(f"Seeding historical ads for query '{name}' (count: {len(ads)})")
         mark_ads_seen_batch(qid, ads)
@@ -1291,25 +1349,23 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
 
         curr_byn = ad.get("price_byn")
         curr_usd = ad.get("price_usd")
+        curr_list_time = str(ad.get("list_time") or "").strip()
 
-        is_seen, last_byn, last_usd = get_ad_seen_price(qid, ad_id)
+        is_within_budget = True
+        if max_budget is not None and curr_byn is not None and curr_byn > max_budget:
+            is_within_budget = False
+        if min_budget is not None and curr_byn is not None and curr_byn < min_budget:
+            is_within_budget = False
+
+        is_seen, last_byn, last_usd, last_list_time = get_ad_seen_state(qid, ad_id)
 
         if not is_seen:
-            # Completely new listing!
-            # Check if this new listing is within user's budget:
-            is_within_budget = True
-            if max_budget is not None and curr_byn is not None and curr_byn > max_budget:
-                is_within_budget = False
-            if min_budget is not None and curr_byn is not None and curr_byn < min_budget:
-                is_within_budget = False
-
-            # Always record current price in DB
-            mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd)
+            # Completely new listing or old high-priced listing that just dropped into budget!
+            mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd, list_time=curr_list_time)
 
             meta_allowed, matched_plus = evaluate_query_meta_for_ad(ad, meta, market_median=market_median)
             if is_within_budget and meta_allowed:
-                if sent_count >= 5:
-                    # Already recorded as seen above; cap burst notifications per query per cycle to 5
+                if sent_count >= 10:
                     continue
                 if matched_plus:
                     ad["_matched_plus"] = matched_plus
@@ -1329,45 +1385,74 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                     logger.error(f"Error sending ad notification: {e}")
 
         else:
-            # Existing listing -> check if seller changed the price!
-            if last_byn is not None and curr_byn is not None:
+            # Existing listing -> check price change OR bump/repost (newer list_time)
+            reposted = _is_newer_list_time(last_list_time, curr_list_time, min_delta_sec=60)
+
+            if last_byn is not None and curr_byn is not None and abs(curr_byn - last_byn) >= 1.0:
                 diff = curr_byn - last_byn
-                if abs(diff) >= 1.0:  # Price changed by 1 BYN or more
-                    # Update price in DB immediately
-                    mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd)
+                mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd, list_time=curr_list_time)
 
-                    should_notify = False
-                    if diff > 0:
-                        if max_budget is None or last_byn <= max_budget:
-                            should_notify = True
-                            logger.info(f"Price RAISED for ad {ad_id}: {last_byn} -> {curr_byn} BYN (+{diff})!")
-                    else:
-                        if max_budget is None or curr_byn <= max_budget:
-                            should_notify = True
-                            logger.info(f"Price DROPPED for ad {ad_id}: {last_byn} -> {curr_byn} BYN ({diff})!")
+                should_notify = False
+                if diff > 0:
+                    if (max_budget is None or last_byn <= max_budget) and (min_budget is None or curr_byn >= min_budget):
+                        should_notify = True
+                        logger.info(f"Price RAISED for ad {ad_id}: {last_byn} -> {curr_byn} BYN (+{diff})!")
+                else:
+                    if is_within_budget:
+                        should_notify = True
+                        logger.info(f"Price DROPPED for ad {ad_id}: {last_byn} -> {curr_byn} BYN ({diff})!")
 
-                    meta_allowed, matched_plus = evaluate_query_meta_for_ad(ad, meta, market_median=market_median)
-                    if should_notify and meta_allowed:
-                        if matched_plus:
-                            ad["_matched_plus"] = matched_plus
-                        try:
-                            if send_ad_notification(
-                                tg, chat_id, ad, name,
-                                update_type="price_change",
-                                old_price_byn=last_byn,
-                                new_price_byn=curr_byn,
-                                market_median=market_median,
-                                query_meta=meta
-                            ):
-                                sent_count += 1
-                                with STATE_LOCK:
-                                    NEW_ADS_FOUND += 1
-                                time.sleep(0.25)
-                        except Exception as e:
-                            logger.error(f"Error sending price update notification: {e}")
+                meta_allowed, matched_plus = evaluate_query_meta_for_ad(ad, meta, market_median=market_median)
+                if should_notify and meta_allowed:
+                    if matched_plus:
+                        ad["_matched_plus"] = matched_plus
+                    try:
+                        if send_ad_notification(
+                            tg, chat_id, ad, name,
+                            update_type="price_change",
+                            old_price_byn=last_byn,
+                            new_price_byn=curr_byn,
+                            market_median=market_median,
+                            query_meta=meta
+                        ):
+                            sent_count += 1
+                            with STATE_LOCK:
+                                NEW_ADS_FOUND += 1
+                            record_api_event("ok", f"Цена [{name}]: {last_byn:g}->{curr_byn:g} BYN")
+                            time.sleep(0.25)
+                    except Exception as e:
+                        logger.error(f"Error sending price update notification: {e}")
 
-            elif last_byn is None and curr_byn is not None:
-                mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd)
+            elif reposted:
+                mark_ad_seen(qid, ad_id, price_byn=curr_byn, price_usd=curr_usd, list_time=curr_list_time)
+                meta_allowed, matched_plus = evaluate_query_meta_for_ad(ad, meta, market_median=market_median)
+                if is_within_budget and meta_allowed:
+                    if sent_count >= 10:
+                        continue
+                    if matched_plus:
+                        ad["_matched_plus"] = matched_plus
+                    try:
+                        if send_ad_notification(
+                            tg, chat_id, ad, name,
+                            update_type="repost",
+                            market_median=market_median,
+                            query_meta=meta
+                        ):
+                            sent_count += 1
+                            with STATE_LOCK:
+                                NEW_ADS_FOUND += 1
+                            record_api_event("ok", f"Поднято [{name}]: {ad.get('subject', '')[:40]}")
+                            time.sleep(0.25)
+                    except Exception as e:
+                        logger.error(f"Error sending repost notification: {e}")
+
+            elif (last_byn is None and curr_byn is not None) or (not last_list_time and curr_list_time):
+                mark_ad_seen(
+                    qid, ad_id,
+                    price_byn=curr_byn if curr_byn is not None else last_byn,
+                    price_usd=curr_usd if curr_usd is not None else last_usd,
+                    list_time=curr_list_time or last_list_time
+                )
 
     return sent_count
 
@@ -2525,7 +2610,7 @@ def handle_link_submission(tg: TelegramClient, chat_id: int, url: str):
         tg.send_message(chat_id, text, reply_markup=markup)
         return
 
-    ads = fetch_ads(params)
+    ads = fetch_ads(dict(params, size="200"))
     count = len(ads)
 
     query_name = params.get("query")
@@ -2545,7 +2630,7 @@ def handle_link_submission(tg: TelegramClient, chat_id: int, url: str):
         "chat_id": chat_id,
         "name": query_name,
         "params": params,
-        "initial_ads": [a["ad_id"] for a in ads]
+        "initial_ads": ads
     }
 
     text = (
@@ -2655,7 +2740,7 @@ def wizard_finish(tg: TelegramClient, chat_id: int):
     if data.get("prc"):
         params["prc"] = data["prc"]
 
-    ads = fetch_ads(params)
+    ads = fetch_ads(dict(params, size="200"))
     count = len(ads)
 
     name = data.get("query") or dict(CATEGORIES).get(data.get("cat", ""), "Поиск")
@@ -2668,7 +2753,7 @@ def wizard_finish(tg: TelegramClient, chat_id: int):
         "chat_id": chat_id,
         "name": name,
         "params": params,
-        "initial_ads": [a["ad_id"] for a in ads]
+        "initial_ads": ads
     }
 
     text = (
@@ -2845,7 +2930,7 @@ def _dispatch_callback_query(
         state = USER_STATES.pop(chat_id, {})
         params = state.get("params", {})
         params["cat"] = cat_id
-        ads = fetch_ads(params)
+        ads = fetch_ads(dict(params, size="200"))
         count = len(ads)
         cat_name = dict(CATEGORIES).get(str(cat_id), "Поиск товаров")
         brand = params.get("brand") or ("Sony" if str(params.get("cbc")) == "31" else "")
@@ -2862,7 +2947,7 @@ def _dispatch_callback_query(
             "chat_id": chat_id,
             "name": query_name,
             "params": params,
-            "initial_ads": [a["ad_id"] for a in ads]
+            "initial_ads": ads
         }
         text = (
             f"🔎 <b>Распознаны фильтры Куфара 1 в 1:</b>\n\n"
@@ -2887,8 +2972,12 @@ def _dispatch_callback_query(
             return
 
         qid = add_query(chat_id, item["name"], item["params"])
-        if item["initial_ads"]:
-            mark_ads_seen(qid, item["initial_ads"])
+        init_ads = item.get("initial_ads") or []
+        if init_ads:
+            if isinstance(init_ads[0], dict):
+                mark_ads_seen_batch(qid, init_ads)
+            else:
+                mark_ads_seen(qid, init_ads)
 
         # Notify admin of new filter
         notify_admin_new_filter(tg, chat_id, from_user, qid, item["name"], item["params"], config)

@@ -45,6 +45,7 @@ from database import (
     is_seller_blacklisted,
     is_user_monitoring_paused,
     mark_ads_seen,
+    mark_ads_seen_batch,
     record_price_history,
     register_or_update_user,
     remove_blacklisted_seller,
@@ -3018,10 +3019,12 @@ def create_http_handler(app_ctx: Dict[str, Any]):
                         self._send_json(400, {"ok": False, "error": "Укажите раздел, подкатегорию или ключевые слова"})
                         return
                     meta = _merge_query_meta({}, body)
-                    ads = fetch_ads(params)
+                    seed_params = dict(params)
+                    seed_params["size"] = "200"
+                    ads = fetch_ads(seed_params)
                     qid = add_query(chat_id, name, params, meta=meta)
                     if ads:
-                        mark_ads_seen(qid, [a["ad_id"] for a in ads])
+                        mark_ads_seen_batch(qid, ads)
                     app_ctx["sync_backup"]()
                     app_ctx["trigger_force_check"]()
                     self._send_json(200, {"ok": True, "id": qid, "name": name})
@@ -3090,10 +3093,12 @@ def create_http_handler(app_ctx: Dict[str, Any]):
                         })
                         return
                     if body.get("as_copy"):
-                        ads = fetch_ads(params)
+                        seed_params = dict(params)
+                        seed_params["size"] = "200"
+                        ads = fetch_ads(seed_params)
                         new_qid = add_query(chat_id, final_name, params, meta=meta)
                         if ads:
-                            mark_ads_seen(new_qid, [a["ad_id"] for a in ads])
+                            mark_ads_seen_batch(new_qid, ads)
                         app_ctx["sync_backup"]()
                         app_ctx["trigger_force_check"]()
                         self._send_json(200, {"ok": True, "id": new_qid, "name": final_name, "copied": True})
