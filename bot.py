@@ -93,6 +93,7 @@ from kufar_api import (
     fetch_ad_photos,
     fetch_ad_live_state,
     compute_market_analysis,
+    get_cached_market_median,
     extract_phone_from_text,
     fetch_ad_phone_with_token
 )
@@ -271,6 +272,15 @@ def build_personalized_message(chat_id: int, ad: Dict[str, Any]) -> str:
     return msg.strip()
 
 
+def build_fast_pickup_message(ad: Dict[str, Any]) -> str:
+    """Builds a concise ready-to-send pickup message for hot deals without negotiation."""
+    seller_raw = (ad.get("seller") or "").strip()
+    subject_raw = (ad.get("subject") or "").strip()
+    greeting = f"Здравствуйте, {seller_raw}!" if seller_raw else "Здравствуйте!"
+    item_part = f" по «{subject_raw[:55]}»" if subject_raw else ""
+    return f"{greeting} Готов забрать{item_part} сегодня без торга. Где и во сколько удобно?"
+
+
 def make_ad_keyboard(
     ad_link: str,
     ad_id: int,
@@ -279,27 +289,35 @@ def make_ad_keyboard(
     is_blacklisted: bool = False,
     is_fav: bool = False,
     copy_msg: Optional[str] = None,
-    phone_number: Optional[str] = None
+    phone_number: Optional[str] = None,
+    fast_msg: Optional[str] = None
 ) -> Dict[str, Any]:
-    """Builds compact single-screen action keyboard with 1-tap text/phone copy and Kufar link."""
+    """Builds compact single-screen action keyboard with 1-tap text/pickup/phone copy and Kufar link."""
     fav_text = "★ Убрать" if is_fav else "☆ В избр."
     fav_cb = f"cb:unfav:{ad_id}" if is_fav else f"cb:fav:{ad_id}"
     bl_text = "↩ Вернуть" if is_blacklisted else "× Скрыть"
     bl_cb = f"cb:unbl:{ad_id}" if is_blacklisted else f"cb:bl:{ad_id}"
 
     rows: List[List[Dict[str, Any]]] = [
-        [
-            {"text": "Открыть / Написать ↗", "url": ad_link},
-            (
-                {"text": "Скопировать текст", "copy_text": {"text": copy_msg[:256]}}
-                if copy_msg else
-                {"text": "Написать", "callback_data": f"cb:contact:{ad_id}"}
-            ),
-        ]
+        [{"text": "Открыть / Написать ↗", "url": ad_link}]
     ]
+    if copy_msg and fast_msg:
+        rows.append([
+            {"text": "📋 Мой шаблон", "copy_text": {"text": copy_msg[:256]}},
+            {"text": "⚡ Заберу сразу", "copy_text": {"text": fast_msg[:256]}},
+        ])
+    elif copy_msg:
+        rows.append([
+            {"text": "Скопировать текст", "copy_text": {"text": copy_msg[:256]}},
+        ])
+    else:
+        rows.append([
+            {"text": "Написать", "callback_data": f"cb:contact:{ad_id}"},
+        ])
+
     if phone_number:
         rows.append([
-            {"text": f"Скопировать тел: {phone_number}", "copy_text": {"text": phone_number[:256]}}
+            {"text": f"📞 Скопировать тел: {phone_number}", "copy_text": {"text": phone_number[:256]}}
         ])
     rows.append([
         {"text": fav_text, "callback_data": fav_cb},
@@ -307,6 +325,29 @@ def make_ad_keyboard(
         {"text": "Бан автора", "callback_data": f"cb:bl_seller:{ad_id}"},
     ])
     return {"inline_keyboard": rows}
+
+
+def make_ad_keyboard_for_ad(
+    chat_id: int,
+    ad: Dict[str, Any],
+    ad_link: str,
+    ad_id: int,
+    photo_count: int = 0,
+    is_blacklisted: bool = False,
+    is_fav: bool = False
+) -> Dict[str, Any]:
+    """Builds ad action keyboard with both user template and fast-pickup copy_text buttons."""
+    return make_ad_keyboard(
+        ad_link,
+        ad_id,
+        photo_count=photo_count,
+        seller_name=ad.get("seller"),
+        is_blacklisted=is_blacklisted,
+        is_fav=is_fav,
+        copy_msg=build_personalized_message(chat_id, ad),
+        phone_number=ad.get("_resolved_phone"),
+        fast_msg=build_fast_pickup_message(ad),
+    )
 
 
 def calculate_market_stats(ads: List[Dict[str, Any]]) -> Optional[float]:
@@ -942,15 +983,11 @@ def _deliver_fast_media(
                 new_phone_e164, _ = resolve_phone_info(ad, desc or "")
                 if new_phone_e164:
                     ad_link = ad.get("ad_link", f"https://www.kufar.by/item/{ad_id}")
-                    updated_markup = make_ad_keyboard(
-                        ad_link,
-                        ad_id,
+                    updated_markup = make_ad_keyboard_for_ad(
+                        chat_id, ad, ad_link, ad_id,
                         photo_count=len(urls),
-                        seller_name=ad.get("seller", ""),
                         is_blacklisted=False,
-                        is_fav=is_fav,
-                        copy_msg=personalized_msg,
-                        phone_number=new_phone_e164
+                        is_fav=is_fav
                     )
                     try:
                         tg.edit_message_reply_markup(chat_id, card_msg_id, reply_markup=updated_markup)
@@ -1086,15 +1123,14 @@ def send_ad_notification(
     priority_mode = get_user_priority_mode(chat_id)
     disable_notif = _should_disable_notification(chat_id, is_hot, query_meta, priority_mode)
 
-    markup = make_ad_keyboard(
+    markup = make_ad_keyboard_for_ad(
+        chat_id,
+        ad,
         ad_link,
         ad_id,
         photo_count=len(image_urls),
-        seller_name=seller_name,
         is_blacklisted=False,
-        is_fav=is_fav,
-        copy_msg=personalized_msg,
-        phone_number=phone_e164
+        is_fav=is_fav
     )
 
     # 0. Fast-Alert mode ("Молния"): deliver action card + buttons IMMEDIATELY, stream photos silently after
@@ -1258,7 +1294,11 @@ def _fetch_ads_for_monitoring(
             f_bounded = pool.submit(fetch_ads, bounded_params)
             f_unbounded = pool.submit(fetch_ads, unbounded_params)
             bounded_ads = f_bounded.result()
-            unbounded_ads = f_unbounded.result()
+            try:
+                unbounded_ads = f_unbounded.result()
+            except Exception as e:
+                logger.debug(f"Unbounded fetch failed, using bounded ads only: {e}")
+                unbounded_ads = []
 
         merged: Dict[int, Dict[str, Any]] = {}
         for ad in bounded_ads:
@@ -1316,26 +1356,27 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
 
     bl = get_user_blacklist(chat_id)
     user_stops = get_stop_words(chat_id)
-    market_info = compute_market_analysis(
-        params,
-        user_stop_words=user_stops,
-        local_stop_words=meta.get("stop_words"),
-        exclude_company=bool(meta.get("private_only")),
-        ttl_seconds=300,
-    )
-    market_median = market_info.get("median") or calculate_market_stats(ads)
+    need_exact_market = int(meta.get("only_bargain_pct") or 0) > 0
+    market_info: Optional[Dict[str, Any]] = None
 
-    # Save daily price history snapshot at most once every 10 minutes per query
-    now_ts = time.time()
-    if market_median is not None and now_ts - LAST_PH_SNAPSHOT.get(qid, 0) >= 600:
-        record_price_history(
-            qid,
-            market_median,
-            market_info.get("min"),
-            market_info.get("max"),
-            int(market_info.get("count") or len(ads)),
+    if need_exact_market:
+        market_info = compute_market_analysis(
+            params,
+            user_stop_words=user_stops,
+            local_stop_words=meta.get("stop_words"),
+            exclude_company=bool(meta.get("private_only")),
+            ttl_seconds=300,
         )
-        LAST_PH_SNAPSHOT[qid] = now_ts
+        market_median = market_info.get("median") or calculate_market_stats(ads)
+    else:
+        # Zero-latency path: never block outgoing alerts waiting for full-market HTTP analysis
+        market_median = get_cached_market_median(
+            params,
+            user_stop_words=user_stops,
+            local_stop_words=meta.get("stop_words"),
+            exclude_company=bool(meta.get("private_only")),
+            ttl_seconds=900,
+        ) or calculate_market_stats(ads)
 
     sent_count = 0
 
@@ -1369,6 +1410,8 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                     continue
                 if matched_plus:
                     ad["_matched_plus"] = matched_plus
+                if sent_count > 0:
+                    time.sleep(0.2)
                 try:
                     if send_ad_notification(
                         tg, chat_id, ad, name,
@@ -1380,7 +1423,6 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                         with STATE_LOCK:
                             NEW_ADS_FOUND += 1
                         record_api_event("ok", f"Отправлено [{name}]: {ad.get('subject', '')[:40]}")
-                        time.sleep(0.25)
                 except Exception as e:
                     logger.error(f"Error sending ad notification: {e}")
 
@@ -1406,6 +1448,8 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                 if should_notify and meta_allowed:
                     if matched_plus:
                         ad["_matched_plus"] = matched_plus
+                    if sent_count > 0:
+                        time.sleep(0.2)
                     try:
                         if send_ad_notification(
                             tg, chat_id, ad, name,
@@ -1419,7 +1463,6 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                             with STATE_LOCK:
                                 NEW_ADS_FOUND += 1
                             record_api_event("ok", f"Цена [{name}]: {last_byn:g}->{curr_byn:g} BYN")
-                            time.sleep(0.25)
                     except Exception as e:
                         logger.error(f"Error sending price update notification: {e}")
 
@@ -1431,6 +1474,8 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                         continue
                     if matched_plus:
                         ad["_matched_plus"] = matched_plus
+                    if sent_count > 0:
+                        time.sleep(0.2)
                     try:
                         if send_ad_notification(
                             tg, chat_id, ad, name,
@@ -1442,7 +1487,6 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                             with STATE_LOCK:
                                 NEW_ADS_FOUND += 1
                             record_api_event("ok", f"Поднято [{name}]: {ad.get('subject', '')[:40]}")
-                            time.sleep(0.25)
                     except Exception as e:
                         logger.error(f"Error sending repost notification: {e}")
 
@@ -1453,6 +1497,28 @@ def check_single_query(tg: TelegramClient, query: Dict[str, Any], chat_id_fallba
                     price_usd=curr_usd if curr_usd is not None else last_usd,
                     list_time=curr_list_time or last_list_time
                 )
+
+    # Refresh market cache & daily price history snapshot AFTER alerts are already sent
+    now_ts = time.time()
+    if now_ts - LAST_PH_SNAPSHOT.get(qid, 0) >= 600:
+        if market_info is None:
+            market_info = compute_market_analysis(
+                params,
+                user_stop_words=user_stops,
+                local_stop_words=meta.get("stop_words"),
+                exclude_company=bool(meta.get("private_only")),
+                ttl_seconds=300,
+            )
+        snap_median = market_info.get("median") or market_median
+        if snap_median is not None:
+            record_price_history(
+                qid,
+                snap_median,
+                market_info.get("min"),
+                market_info.get("max"),
+                int(market_info.get("count") or len(ads)),
+            )
+        LAST_PH_SNAPSHOT[qid] = now_ts
 
     return sent_count
 
@@ -3069,14 +3135,11 @@ def _dispatch_callback_query(
 
         is_bl = is_ad_blacklisted(chat_id, ad_id)
         photos = AD_PHOTOS_CACHE.get(ad_id, [])
-        new_markup = make_ad_keyboard(
-            ad_link, ad_id,
+        new_markup = make_ad_keyboard_for_ad(
+            chat_id, ad, ad_link, ad_id,
             photo_count=len(photos),
-            seller_name=sname,
             is_blacklisted=is_bl,
-            is_fav=True,
-            copy_msg=build_personalized_message(chat_id, ad) if ad else None,
-            phone_number=ad.get("_resolved_phone")
+            is_fav=True
         )
         try:
             tg.edit_message_reply_markup(chat_id, msg_id, reply_markup=new_markup)
@@ -3091,17 +3154,13 @@ def _dispatch_callback_query(
 
         ad = AD_DATA_CACHE.get(ad_id, {})
         ad_link = ad.get("ad_link", f"https://www.kufar.by/item/{ad_id}")
-        sname = ad.get("seller", "")
         is_bl = is_ad_blacklisted(chat_id, ad_id)
         photos = AD_PHOTOS_CACHE.get(ad_id, [])
-        new_markup = make_ad_keyboard(
-            ad_link, ad_id,
+        new_markup = make_ad_keyboard_for_ad(
+            chat_id, ad, ad_link, ad_id,
             photo_count=len(photos),
-            seller_name=sname,
             is_blacklisted=is_bl,
-            is_fav=False,
-            copy_msg=build_personalized_message(chat_id, ad) if ad else None,
-            phone_number=ad.get("_resolved_phone")
+            is_fav=False
         )
         try:
             tg.edit_message_reply_markup(chat_id, msg_id, reply_markup=new_markup)
@@ -3263,14 +3322,11 @@ def _dispatch_callback_query(
         ad = AD_DATA_CACHE.get(ad_id, {})
         ad_link = ad.get("ad_link", f"https://www.kufar.by/item/{ad_id}")
         photos = AD_PHOTOS_CACHE.get(ad_id, [])
-        new_markup = make_ad_keyboard(
-            ad_link, ad_id,
+        new_markup = make_ad_keyboard_for_ad(
+            chat_id, ad, ad_link, ad_id,
             photo_count=len(photos),
-            seller_name=ad.get("seller"),
             is_blacklisted=False,
-            is_fav=is_favorite(chat_id, ad_id),
-            copy_msg=build_personalized_message(chat_id, ad),
-            phone_number=ad.get("_resolved_phone")
+            is_fav=is_favorite(chat_id, ad_id)
         )
         if msg.get("text"):
             tg.edit_message_text(

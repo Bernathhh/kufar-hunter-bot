@@ -521,30 +521,23 @@ def fetch_ads(params: Dict[str, Any], timeout: int = 10) -> List[Dict[str, Any]]
     return ads
 
 
-def compute_market_analysis(
+def _market_cache_key(
     params: Dict[str, Any],
     user_stop_words: Optional[List[str]] = None,
     local_stop_words: Optional[List[str]] = None,
     exclude_company: bool = False,
-    ttl_seconds: int = 300,
-) -> Dict[str, Any]:
-    """
-    Analyzes the FULL market price distribution across Kufar for the same item/category filters
-    WITHOUT the user's min/max price ceiling (prc), so expensive/normal market listings (e.g. 2300/2500 BYN)
-    are properly accounted for when evaluating bargains and computing medians.
-    """
+) -> Tuple[Dict[str, Any], Optional[float], Tuple[Any, ...]]:
+    """Builds canonical market-analysis params, user_max, and cache key."""
     market_params = clean_kufar_api_params(params)
     user_prc = market_params.pop("prc", None)
     market_params["size"] = "100"
     market_params["sort"] = "lst.d"
 
-    user_min: Optional[float] = None
     user_max: Optional[float] = None
     if user_prc and str(user_prc).startswith("r:"):
         parts = str(user_prc)[2:].split(",")
         if len(parts) == 2:
             try:
-                user_min = float(parts[0]) / 100.0 if parts[0] not in ("", "0") else None
                 user_max = float(parts[1]) / 100.0 if parts[1] not in ("", "0", "999999999") else None
             except Exception:
                 pass
@@ -559,6 +552,40 @@ def compute_market_analysis(
         tuple(all_stops),
         bool(exclude_company),
     )
+    return market_params, user_max, cache_key
+
+
+def get_cached_market_median(
+    params: Dict[str, Any],
+    user_stop_words: Optional[List[str]] = None,
+    local_stop_words: Optional[List[str]] = None,
+    exclude_company: bool = False,
+    ttl_seconds: int = 900,
+) -> Optional[float]:
+    """Zero-latency lookup of cached market median without issuing any HTTP request."""
+    _, _, cache_key = _market_cache_key(params, user_stop_words, local_stop_words, exclude_company)
+    cached = _MARKET_CACHE.get(cache_key)
+    if cached and (time.time() - cached[0]) < ttl_seconds:
+        return cached[1].get("median")
+    return None
+
+
+def compute_market_analysis(
+    params: Dict[str, Any],
+    user_stop_words: Optional[List[str]] = None,
+    local_stop_words: Optional[List[str]] = None,
+    exclude_company: bool = False,
+    ttl_seconds: int = 300,
+) -> Dict[str, Any]:
+    """
+    Analyzes the FULL market price distribution across Kufar for the same item/category filters
+    WITHOUT the user's min/max price ceiling (prc), so expensive/normal market listings (e.g. 2300/2500 BYN)
+    are properly accounted for when evaluating bargains and computing medians.
+    """
+    market_params, user_max, cache_key = _market_cache_key(
+        params, user_stop_words, local_stop_words, exclude_company
+    )
+    all_stops = list(cache_key[1])
     now = time.time()
     cached = _MARKET_CACHE.get(cache_key)
     if cached and (now - cached[0]) < ttl_seconds:
