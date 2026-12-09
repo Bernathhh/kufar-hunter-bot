@@ -16,6 +16,7 @@
 | `telegram_api.py` | Telegram Bot API клиент + fallback при HTTP 400 на `copy_text` + `editMessageMedia` |
 | `webapp_ui.py` | HTTP REST API + встроенный HTML/CSS/JS Telegram Mini App (адаптирован под iPhone 12 mini) |
 | `config.py` | Загрузка `config.json` + переопределение из env |
+| `test_spec.py` | Офлайн автотесты по спецификации (`unittest`, временная БД, моки Telegram/Kufar, JS `node --check`) |
 
 ## Схема SQLite (`database.py`)
 - `queries(id, chat_id, name, params_json, meta_json, is_active, created_at)` — `meta_json`: `stop_words`, `plus_words`, `only_bargain_pct`, `private_only`, `silent_query`, `filter_labels`.

@@ -1,10 +1,10 @@
 # skills.md — Быстрые рецепты
 
-## 1. Проверка синтаксиса (Python + Mini App JS)
+## 1. Обязательная проверка перед каждым пушем (Python + Spec + Mini App JS)
 ```bash
-cd /Users/bernat/Desktop/kufar_hunter_bot && python3 -m py_compile bot.py database.py kufar_api.py telegram_api.py webapp_ui.py kufar_filters.py
+cd /Users/bernat/Desktop/kufar_hunter_bot && python3 -m py_compile bot.py database.py kufar_api.py telegram_api.py webapp_ui.py kufar_filters.py test_spec.py && python3 -m unittest test_spec.py -v
 ```
-Если правился JS в `webapp_ui.py` — вытащить `<script>...</script>` во временный `.js` и прогнать `node --check`.
+`test_spec.py` сам изолирует `database.DB_FILE` во временный файл, мокает сеть и прогоняет `node --check` для JS в `webapp_ui.py`.
 
 ## 2. Изолированные unit-тесты (без риска для рабочей БД и чата)
 - Всегда до импорта `bot` устанавливать:

@@ -2,7 +2,8 @@
 
 Формат: `Дата | Коммит | Изменение | Проверка`
 
-- **2026-12-09** | `docs` | Добавлены компактные `agent.md`, `spec.md`, `plan.md`, `progress.md`, `skills.md` для экономии контекста и единой памяти проекта. | Актуально по коду и `git log`.
+- **2026-12-09** | `tests` | Добавлен постоянный автотест по спецификации `test_spec.py` (6 тест-кейсов, офлайн); в `agent.md`/`skills.md` закреплён обязательный прогон перед каждым пушем. | `py_compile` + `unittest test_spec.py` (6/6 OK).
+- **2026-12-09** | `3de012f` | Добавлены компактные `agent.md`, `spec.md`, `plan.md`, `progress.md`, `skills.md` для экономии контекста и единой памяти проекта. | Актуально по коду и `git log`.
 - **2026-12-02** | `ec95180` | `kufar_api.py`, `bot.py`: добавлен `get_cached_market_median` (анализ рынка вынесен после отправки пуша), устойчивый fallback при сбое `unbounded`-запроса, `make_ad_keyboard_for_ad` с кнопкой `⚡ Заберу сразу` и `Открыть / Написать ↗` на всю ширину. | `py_compile`, 3/3 unit-теста (`TestMaxSpeedImprovements`).
 - **2026-12-02** | `b452828` | `bot.py`: в `_run_batch_ad_output` лимит одиночной выгрузки «В чат» расширен с 3 до 30 объявлений (`size=200`), сохранение `list_time`. | `py_compile`, unit-тест `TestBatchOutput`.
 - **2026-12-02** | `70e02ea` | `database.py`, `bot.py`, `webapp_ui.py`: добавлен `last_list_time` в `seen_ads` и `get_ad_seen_state`, параллельный двухсрезовый опрос `_fetch_ads_for_monitoring` (`bounded-200 + unbounded-100`), уведомления о поднятии `repost`, перевод сида на `mark_ads_seen_batch`. | `py_compile`, 2/2 unit-теста (`TestPriceDropAndRepostFixes`).
