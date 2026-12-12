@@ -643,7 +643,7 @@ def compute_market_analysis(
             "p25": None,
             "p75": None,
             "above_budget_count": 0,
-            "unbounded": bool(user_prc),
+            "unbounded": bool(params.get("prc")),
             "buckets": [],
         }
 
@@ -690,7 +690,7 @@ def compute_market_analysis(
         "max": mx,
         "p25": p25,
         "p75": p75,
-        "unbounded": bool(user_prc),
+        "unbounded": bool(params.get("prc")),
         "buckets": buckets,
         "_prices": s_prices,
     }

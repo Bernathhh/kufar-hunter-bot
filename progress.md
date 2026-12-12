@@ -2,7 +2,8 @@
 
 Формат: `Дата | Коммит | Изменение | Проверка`
 
-- **2026-12-09** | `policy` | В `agent.md` добавлен запрет на изменение тестов (`test_spec.py`) без прямого разрешения пользователя. | `py_compile` + `unittest test_spec.py` (6/6 OK).
+- **2026-12-12** | `fix` | `kufar_api.py`: исправлен `NameError: name 'user_prc' is not defined` в `compute_market_analysis` (`bool(params.get("prc"))`). | `py_compile`, `unittest test_spec.py` (6/6 OK), smoke-тест `compute_market_analysis`.
+- **2026-12-09** | `ce89fbb` | В `agent.md` добавлен запрет на изменение тестов (`test_spec.py`) без прямого разрешения пользователя. | `py_compile` + `unittest test_spec.py` (6/6 OK).
 - **2026-12-09** | `6a0f8a4` | Добавлен постоянный автотест по спецификации `test_spec.py` (6 тест-кейсов, офлайн); в `agent.md`/`skills.md` закреплён обязательный прогон перед каждым пушем. | `py_compile` + `unittest test_spec.py` (6/6 OK).
 - **2026-12-09** | `3de012f` | Добавлены компактные `agent.md`, `spec.md`, `plan.md`, `progress.md`, `skills.md` для экономии контекста и единой памяти проекта. | Актуально по коду и `git log`.
 - **2026-12-02** | `ec95180` | `kufar_api.py`, `bot.py`: добавлен `get_cached_market_median` (анализ рынка вынесен после отправки пуша), устойчивый fallback при сбое `unbounded`-запроса, `make_ad_keyboard_for_ad` с кнопкой `⚡ Заберу сразу` и `Открыть / Написать ↗` на всю ширину. | `py_compile`, 3/3 unit-теста (`TestMaxSpeedImprovements`).
