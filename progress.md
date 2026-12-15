@@ -2,6 +2,8 @@
 
 Формат: `Дата | Коммит | Изменение | Проверка`
 
+- **2026-12-15** | `ui` | `webapp_ui.py`: чистый нативный Telegram/iOS-редизайн Mini App (убраны фиолетовые градиенты, неоновые тени, плашки `.title-ic`; нативный `UISegmentedControl`, drag-handle на модалках, плоские чипы, темная/светлая тема для тостов). | `py_compile`, `jsc` (OK), `unittest test_spec.py` (6/6 OK).
+- **2026-12-15** | `fix` | `database.py`, `kufar_api.py`, `bot.py`: закрытие SQLite-соединений (`@contextmanager` + WAL), `Lock` для `_MARKET_CACHE`, адаптивный backoff при 429/ошибках Kufar, проверка `total_queries` на старте и fallback при сбое `edit_message_text` текстового бэкапа. | `py_compile`, `unittest test_spec.py` (6/6 OK, 0 ResourceWarning).
 - **2026-12-12** | `fix` | `kufar_api.py`: исправлен `NameError: name 'user_prc' is not defined` в `compute_market_analysis` (`bool(params.get("prc"))`). | `py_compile`, `unittest test_spec.py` (6/6 OK), smoke-тест `compute_market_analysis`.
 - **2026-12-09** | `ce89fbb` | В `agent.md` добавлен запрет на изменение тестов (`test_spec.py`) без прямого разрешения пользователя. | `py_compile` + `unittest test_spec.py` (6/6 OK).
 - **2026-12-09** | `6a0f8a4` | Добавлен постоянный автотест по спецификации `test_spec.py` (6 тест-кейсов, офлайн); в `agent.md`/`skills.md` закреплён обязательный прогон перед каждым пушем. | `py_compile` + `unittest test_spec.py` (6/6 OK).

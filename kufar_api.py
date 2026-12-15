@@ -8,6 +8,7 @@ import json
 import re
 import logging
 import statistics
+import threading
 import time
 from typing import Dict, List, Optional, Any, Tuple
 
@@ -402,6 +403,37 @@ def parse_kufar_url_or_query(input_str: str) -> Dict[str, Any]:
 
 
 _MARKET_CACHE: Dict[Tuple[Any, ...], Tuple[float, Dict[str, Any]]] = {}
+_MARKET_CACHE_LOCK = threading.Lock()
+_RATE_LOCK = threading.Lock()
+_CONSECUTIVE_ERRORS = 0
+_BACKOFF_UNTIL = 0.0
+
+
+def _record_kufar_success():
+    global _CONSECUTIVE_ERRORS, _BACKOFF_UNTIL
+    with _RATE_LOCK:
+        _CONSECUTIVE_ERRORS = 0
+        _BACKOFF_UNTIL = 0.0
+
+
+def _record_kufar_error(is_429: bool = False, retry_after: Optional[float] = None):
+    global _CONSECUTIVE_ERRORS, _BACKOFF_UNTIL
+    with _RATE_LOCK:
+        _CONSECUTIVE_ERRORS += 1
+        if is_429:
+            delay = retry_after if (retry_after and retry_after > 0) else min(120.0, 10.0 * (2 ** min(_CONSECUTIVE_ERRORS - 1, 4)))
+        elif _CONSECUTIVE_ERRORS >= 3:
+            delay = min(60.0, 5.0 * (2 ** min(_CONSECUTIVE_ERRORS - 3, 4)))
+        else:
+            delay = 0.0
+        if delay > 0:
+            _BACKOFF_UNTIL = max(_BACKOFF_UNTIL, time.time() + delay)
+
+
+def get_kufar_backoff_seconds() -> float:
+    """Returns remaining adaptive backoff seconds after Kufar 429 or repeated errors."""
+    with _RATE_LOCK:
+        return max(0.0, _BACKOFF_UNTIL - time.time())
 _ACCESSORY_CATS = {"17020", "17030", "16060", "2040", "13300"}
 _NOISE_RE = re.compile(
     r"(?:аренд[аеуы]|прокат\b|наклейк|чехол|чехл|стекл[оа]|коробк[аеуи]|"
@@ -434,12 +466,25 @@ def fetch_ads_with_total(params: Dict[str, Any], timeout: int = 10) -> Tuple[Lis
         with urllib.request.urlopen(req, timeout=timeout) as response:
             if response.status != 200:
                 logger.error(f"Kufar API error status: {response.status}")
+                _record_kufar_error(is_429=(response.status == 429))
                 return [], 0
             payload = json.loads(response.read().decode("utf-8"))
+            _record_kufar_success()
     except urllib.error.HTTPError as e:
-        logger.error(f"Error fetching Kufar ads: HTTP Error {e.code}: {e.reason} (URL: {full_url})")
+        if e.code == 429:
+            ra_raw = e.headers.get("Retry-After") if e.headers else None
+            ra_val: Optional[float] = None
+            if ra_raw and str(ra_raw).strip().isdigit():
+                ra_val = float(str(ra_raw).strip())
+            _record_kufar_error(is_429=True, retry_after=ra_val)
+            logger.warning(f"Kufar API rate limited (429), adaptive backoff={get_kufar_backoff_seconds():.1f}s")
+        else:
+            if e.code >= 500:
+                _record_kufar_error(is_429=False)
+            logger.error(f"Error fetching Kufar ads: HTTP Error {e.code}: {e.reason} (URL: {full_url})")
         return [], 0
     except Exception as e:
+        _record_kufar_error(is_429=False)
         logger.error(f"Error fetching Kufar ads: {e} (URL: {full_url})")
         return [], 0
 
@@ -564,7 +609,8 @@ def get_cached_market_median(
 ) -> Optional[float]:
     """Zero-latency lookup of cached market median without issuing any HTTP request."""
     _, _, cache_key = _market_cache_key(params, user_stop_words, local_stop_words, exclude_company)
-    cached = _MARKET_CACHE.get(cache_key)
+    with _MARKET_CACHE_LOCK:
+        cached = _MARKET_CACHE.get(cache_key)
     if cached and (time.time() - cached[0]) < ttl_seconds:
         return cached[1].get("median")
     return None
@@ -587,7 +633,8 @@ def compute_market_analysis(
     )
     all_stops = list(cache_key[1])
     now = time.time()
-    cached = _MARKET_CACHE.get(cache_key)
+    with _MARKET_CACHE_LOCK:
+        cached = _MARKET_CACHE.get(cache_key)
     if cached and (now - cached[0]) < ttl_seconds:
         res = dict(cached[1])
         if user_max is not None and res.get("_prices"):
@@ -694,11 +741,12 @@ def compute_market_analysis(
         "buckets": buckets,
         "_prices": s_prices,
     }
-    _MARKET_CACHE[cache_key] = (now, dict(payload))
-    if len(_MARKET_CACHE) > 200:
-        oldest = sorted(_MARKET_CACHE.items(), key=lambda kv: kv[1][0])[:50]
-        for k, _ in oldest:
-            _MARKET_CACHE.pop(k, None)
+    with _MARKET_CACHE_LOCK:
+        _MARKET_CACHE[cache_key] = (now, dict(payload))
+        if len(_MARKET_CACHE) > 200:
+            oldest = sorted(_MARKET_CACHE.items(), key=lambda kv: kv[1][0])[:50]
+            for k, _ in oldest:
+                _MARKET_CACHE.pop(k, None)
 
     out = dict(payload)
     out["above_budget_count"] = sum(1 for p in s_prices if user_max is not None and p > user_max)

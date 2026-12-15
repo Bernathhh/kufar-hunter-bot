@@ -30,6 +30,7 @@ from database import (
     init_db,
     add_query,
     get_active_queries,
+    get_total_queries_count,
     get_user_queries,
     delete_query,
     is_ad_seen,
@@ -94,6 +95,7 @@ from kufar_api import (
     fetch_ad_live_state,
     compute_market_analysis,
     get_cached_market_median,
+    get_kufar_backoff_seconds,
     extract_phone_from_text,
     fetch_ad_phone_with_token
 )
@@ -469,7 +471,8 @@ def keep_alive_loop():
         return
     health_url = url.rstrip("/") + "/health"
     logger.info(f"Keep-alive background pinger started for {health_url}")
-    time.sleep(60)  # Wait 1 minute after startup before first ping
+    if STOP_EVENT.wait(timeout=60):  # Wait 1 minute after startup before first ping
+        return
     while not STOP_EVENT.is_set():
         try:
             req = urllib.request.Request(
@@ -480,7 +483,8 @@ def keep_alive_loop():
                 logger.debug(f"Keep-alive ping to {health_url} succeeded (status: {resp.status})")
         except Exception as e:
             logger.debug(f"Keep-alive ping error to {health_url}: {e}")
-        time.sleep(600)  # Ping every 10 minutes (Render sleep threshold is 15 minutes)
+        if STOP_EVENT.wait(timeout=600):  # Ping every 10 minutes (Render sleep threshold is 15 minutes)
+            break
 
 
 def start_keep_alive_pinger():
@@ -1623,7 +1627,12 @@ def hunter_loop(tg: TelegramClient, config: dict):
             logger.error(f"Unexpected error in hunter loop: {e}")
             record_api_event("error", f"Цикл: {e}")
 
-        FORCE_CHECK_EVENT.wait(timeout=interval)
+        backoff = get_kufar_backoff_seconds()
+        wait_timeout = max(float(interval), min(backoff, 120.0))
+        if backoff > 0:
+            logger.warning(f"Kufar API backoff active: waiting {wait_timeout:.1f}s before next cycle")
+            record_api_event("warn", f"Адаптивная пауза Kufar API: {wait_timeout:.0f}с")
+        FORCE_CHECK_EVENT.wait(timeout=wait_timeout)
         FORCE_CHECK_EVENT.clear()
 
 
@@ -1701,9 +1710,10 @@ def sync_backup_to_telegram(
                     return
 
             if len(backup_text) <= 4000:
+                edited = False
                 if pinned and ("#KUFAR_BACKUP_START" in pinned.get("text", "") or "<!--KUFAR_BACKUP_START-->" in pinned.get("text", "")):
-                    tg.edit_message_text(admin_chat_id, pinned["message_id"], backup_text, parse_mode="HTML")
-                elif not in_place_only:
+                    edited = tg.edit_message_text(admin_chat_id, pinned["message_id"], backup_text, parse_mode="HTML")
+                if not edited and not in_place_only:
                     old_mid = pinned.get("message_id") if pinned and (pinned.get("document") or "#KUFAR_BACKUP" in (pinned.get("text", "") + pinned.get("caption", ""))) else None
                     msg = tg.send_message(admin_chat_id, backup_text, disable_notification=True)
                     if msg and isinstance(msg, dict) and "message_id" in msg:
@@ -3830,8 +3840,9 @@ def main():
 
     # Restore state if local database has no searches and no blacklist (e.g. after Render redeploy)
     active = get_active_queries()
+    total_queries = get_total_queries_count()
     total_bl = get_blacklist_count(admin_id) if admin_id else 0
-    if len(active) == 0 and total_bl == 0:
+    if total_queries == 0 and total_bl == 0:
         print("📦 База данных пуста. Восстанавливаем сохраненные фильтры и чёрный список...")
         restored = restore_state_from_telegram(tg, config)
         if restored:

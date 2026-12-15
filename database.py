@@ -6,18 +6,24 @@ from __future__ import annotations
 import sqlite3
 import json
 import os
+from contextlib import contextmanager
 from datetime import datetime, timezone, timedelta
-from typing import List, Dict, Optional, Any, Set, Tuple
+from typing import List, Dict, Optional, Any, Set, Tuple, Iterator
 
 DB_FILE = os.path.join(os.path.dirname(__file__), "kufar_hunter.db")
 
-def get_connection(db_path: Optional[str] = None) -> sqlite3.Connection:
+@contextmanager
+def get_connection(db_path: Optional[str] = None) -> Iterator[sqlite3.Connection]:
     if not db_path:
         db_path = DB_FILE
     conn = sqlite3.connect(db_path, timeout=15.0)
-    conn.execute("PRAGMA busy_timeout=5000")
-    conn.row_factory = sqlite3.Row
-    return conn
+    try:
+        conn.execute("PRAGMA busy_timeout=5000")
+        conn.row_factory = sqlite3.Row
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 def init_db(db_path: Optional[str] = None):
     """Initializes tables and indices."""
@@ -185,6 +191,11 @@ def init_db(db_path: Optional[str] = None):
                 cursor.execute(sql)
             except Exception:
                 pass
+
+        try:
+            cursor.execute("PRAGMA journal_mode=WAL")
+        except Exception:
+            pass
         
         conn.commit()
 
@@ -272,6 +283,15 @@ def get_user_queries(chat_id: int, db_path: Optional[str] = None) -> List[Dict[s
                 "created_at": r["created_at"]
             })
         return result
+
+
+def get_total_queries_count(db_path: Optional[str] = None) -> int:
+    """Returns total number of saved queries (active and paused)."""
+    with get_connection(db_path) as conn:
+        cursor = conn.cursor()
+        cursor.execute("SELECT COUNT(*) FROM queries")
+        row = cursor.fetchone()
+        return int(row[0]) if row else 0
 
 
 # ==================== MONITORING PAUSE / RESUME ====================
