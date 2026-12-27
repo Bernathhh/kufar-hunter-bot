@@ -2,6 +2,7 @@
 
 Формат: `Дата | Коммит | Изменение | Проверка`
 
+- **2026-12-27** | `deploy` | `Dockerfile`, `bot.py`, `README.md`: добавлена поддержка Hugging Face Spaces (`chmod a+rwX /app` для non-root UID 1000, авто-порт `7860` по `SPACE_ID`, YAML-шапка `sdk: docker` в `README.md`). | `py_compile`, `unittest test_spec.py` (6/6 OK).
 - **2026-12-15** | `ui` | `webapp_ui.py`: чистый нативный Telegram/iOS-редизайн Mini App (убраны фиолетовые градиенты, неоновые тени, плашки `.title-ic`; нативный `UISegmentedControl`, drag-handle на модалках, плоские чипы, темная/светлая тема для тостов). | `py_compile`, `jsc` (OK), `unittest test_spec.py` (6/6 OK).
 - **2026-12-15** | `fix` | `database.py`, `kufar_api.py`, `bot.py`: закрытие SQLite-соединений (`@contextmanager` + WAL), `Lock` для `_MARKET_CACHE`, адаптивный backoff при 429/ошибках Kufar, проверка `total_queries` на старте и fallback при сбое `edit_message_text` текстового бэкапа. | `py_compile`, `unittest test_spec.py` (6/6 OK, 0 ResourceWarning).
 - **2026-12-12** | `fix` | `kufar_api.py`: исправлен `NameError: name 'user_prc' is not defined` в `compute_market_analysis` (`bool(params.get("prc"))`). | `py_compile`, `unittest test_spec.py` (6/6 OK), smoke-тест `compute_market_analysis`.

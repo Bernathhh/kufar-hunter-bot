@@ -1,3 +1,13 @@
+---
+title: Kufar Hunter Bot
+emoji: 🏹
+colorFrom: blue
+colorTo: gray
+sdk: docker
+app_port: 7860
+pinned: false
+---
+
 # 🏹 Kufar Hunter Telegram Bot
 
 Быстрый и удобный Telegram-бот для автоматического мониторинга объявлений на **Kufar.by** с мгновенными уведомлениями.

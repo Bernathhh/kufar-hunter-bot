@@ -3864,10 +3864,12 @@ def main():
         config["check_interval_seconds"] = int(saved_interval)
         print(f"⏱ Восстановлен интервал проверки из базы: {saved_interval} сек.")
 
-    # Start health server for Render
+    # Start health server for Render / Hugging Face Spaces
     port_env = os.getenv("PORT")
     if port_env and port_env.isdigit():
         start_health_server(int(port_env))
+    elif os.getenv("SPACE_ID"):
+        start_health_server(7860)
     elif os.getenv("ENABLE_HEALTH_SERVER"):
         start_health_server(8080)
 
